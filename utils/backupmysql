@@ -1,6 +1,6 @@
 #!/bin/sh
 # Dumps MariaDB/MySQL databases one by one, uploads them gzipped to S3_PREFIX/<db>/ and keeps only the latest
-# S3_RETAIN_NUM dumps per database.
+# S3_RETAIN_NUM dumps per database. With LOCAL_DIR, it first saves the same dumps to LOCAL_DIR/<db>/, also if S3 fails.
 # Merged from the mysql-backup-s3 image (github.com/csabasulyok/dockerfiles, branch prod).
 set -eo pipefail
 
@@ -9,6 +9,7 @@ export MYSQL_PORT="${MYSQL_PORT:-3306}"
 export MYSQL_USER="${MYSQL_USER:-root}"
 MYSQLDUMP_OPTS="${MYSQLDUMP_OPTS:---quote-names --quick --add-drop-table --add-locks --allow-keywords --disable-keys --extended-insert --single-transaction --create-options --comments --net_buffer_length=16384}"
 S3_PREFIX="${S3_PREFIX:-backup}"
+LOCAL_RETAIN_NUM="${LOCAL_RETAIN_NUM:-${S3_RETAIN_NUM}}"
 
 # file variants of secrets
 if [ "${MYSQL_PWD_FILE}" != "" ]; then
@@ -45,8 +46,12 @@ fi
 
 if ! aws s3api head-bucket --bucket "${S3_BUCKET}" >/dev/null 2>&1; then
   echo "Bucket ${S3_BUCKET} not found (or owned by someone else), attempting to create"
-  aws s3api create-bucket --bucket "${S3_BUCKET}"
+  # not fatal: the uploads below fail and are reported, but the local copies are still made
+  aws s3api create-bucket --bucket "${S3_BUCKET}" || true
 fi
+
+# only root may read the local copies
+umask 077
 
 DUMP_FILE="/tmp/dump.sql.gz"
 S3_FILE="$(date -u +"%Y-%m-%dT%H%M%SZ").dump.sql.gz"
@@ -61,6 +66,23 @@ for DB in ${DATABASES}; do
     echo "Error creating dump of ${DB}" >&2
     FAILED="${FAILED} ${DB}"
     continue
+  fi
+
+  if [ "${LOCAL_DIR}" != "" ]; then
+    echo "Copying to ${LOCAL_DIR}/${DB}/${S3_FILE}"
+    # under a temporary name first, so an interrupted copy never looks like a dump
+    if mkdir -p "${LOCAL_DIR}/${DB}" && cp "${DUMP_FILE}" "${LOCAL_DIR}/${DB}/.partial" &&
+      mv "${LOCAL_DIR}/${DB}/.partial" "${LOCAL_DIR}/${DB}/${S3_FILE}"; then
+      if [ "${LOCAL_RETAIN_NUM}" != "" ]; then
+        for OLD_FILE in $(ls "${LOCAL_DIR}/${DB}" | grep '\.dump\.sql\.gz$' | sort | head -n "-${LOCAL_RETAIN_NUM}"); do
+          echo "Deleting stale local file ${OLD_FILE}"
+          rm "${LOCAL_DIR}/${DB}/${OLD_FILE}"
+        done
+      fi
+    else
+      echo "Error copying dump of ${DB}" >&2
+      FAILED="${FAILED} ${DB}(local)"
+    fi
   fi
 
   echo "Uploading ${S3_DIR}/${S3_FILE}"

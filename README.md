@@ -76,9 +76,13 @@ rclone copy src:nrandprimary dst:nrandprimary --checksum --transfers 16 -P
 | `AWS_SECRET_ACCESS_KEY_FILE` | both    | *none*                     | file variant of `AWS_SECRET_ACCESS_KEY`                                                 |
 | `MYSQLDUMP_OPTS`             | backup  | `--single-transaction ...` | `mariadb-dump` options, see `utils/backupmysql`                                         |
 | `S3_RETAIN_NUM`              | backup  | *none* (keep everything)   | number of latest dumps to keep per database, older ones deleted                         |
+| `LOCAL_DIR`                  | backup  | *none*                     | folder for a second copy of the dumps, `<LOCAL_DIR>/<db>/`, made before the upload      |
+| `LOCAL_RETAIN_NUM`           | backup  | `S3_RETAIN_NUM`            | number of latest local copies to keep per database                                      |
 | `S3_FILENAME`                | restore | *latest dump*              | name of the dump to restore within `S3_PREFIX`                                          |
 
 `backupmysql` dumps each database into its own file, `<S3_PREFIX>/<db>/<UTC timestamp>.dump.sql.gz`, so every folder sorts chronologically and is rotated on its own. Without `MYSQL_DATABASE` it dumps every database the user can see, except `information_schema`, `performance_schema`, `mysql` and `sys`. A failing database doesn't stop the others, but the script exits with an error at the end. The dumps contain no `CREATE DATABASE`/`USE`, so `restoremysql` restores one database at a time into `MYSQL_DATABASE`, e.g. `S3_PREFIX=mariadb/seaweedfs MYSQL_DATABASE=seaweedfs restoremysql`. Keep other files out of these folders: rotation deletes every older `*.sql.gz` in them.
+
+Set `LOCAL_DIR` to a mounted folder if the S3 storage depends on the databases being dumped, e.g. SeaweedFS with its metadata in MariaDB. The local copies are also made if S3 is not available.
 
 Dumps begin with MariaDB's `/*M!999999\- enable the sandbox mode */` line. Restore them with the MariaDB client (`restoremysql`, `browsemysql`), which understands it. Oracle's `mysql` client rejects it.
 
